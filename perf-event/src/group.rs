@@ -1,7 +1,8 @@
 use std::io;
+use std::os::fd::{AsRawFd, IntoRawFd};
 
 use crate::events::Software;
-use crate::{Builder, Counter, GroupData, ReadFormat};
+use crate::{Builder, Counter, CounterLike, GroupData, ReadFormat, Sampler};
 
 /// A group of counters that can be managed as a unit.
 ///
@@ -213,16 +214,49 @@ impl Group {
         data.skip_group();
         Ok(data)
     }
+
+    /// Map a buffer for samples from this group, returning a [`Sampler`] that
+    /// can be used to access them.
+    ///
+    /// There are some restrictions on the size of the mapped buffer. To
+    /// accomodate this `map_len` will always be rounded up to the next
+    /// power-of-two multiple of the system page size. There will always be at
+    /// least two pages allocated for the ring buffer: one for the control data
+    /// structures, and one for actual data.
+    pub fn sampled(self, map_len: usize) -> io::Result<Sampler<Self>> {
+        let mmap = self.0.mmap_buffer(map_len)?;
+        Ok(Sampler::new(self, mmap))
+    }
 }
 
-impl AsRef<Counter> for &'_ Group {
+impl AsRef<Counter> for Group {
     fn as_ref(&self) -> &Counter {
         &self.0
     }
 }
 
-impl AsMut<Counter> for &'_ mut Group {
+impl AsMut<Counter> for Group {
     fn as_mut(&mut self) -> &mut Counter {
         &mut self.0
     }
 }
+
+impl AsRawFd for Group {
+    fn as_raw_fd(&self) -> std::os::fd::RawFd {
+        self.0.as_raw_fd()
+    }
+}
+
+impl IntoRawFd for Group {
+    fn into_raw_fd(self) -> std::os::fd::RawFd {
+        self.0.into_raw_fd()
+    }
+}
+
+impl Into<Counter> for Group {
+    fn into(self) -> Counter {
+        self.0
+    }
+}
+
+impl CounterLike for Group {}

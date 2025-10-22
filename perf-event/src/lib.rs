@@ -405,7 +405,13 @@ impl Counter {
     ///     .sampled(128)?;
     /// # std::io::Result::Ok(())
     /// ```
-    pub fn sampled(self, map_len: usize) -> io::Result<Sampler> {
+    pub fn sampled(self, map_len: usize) -> io::Result<Sampler<Self>> {
+        let mmap = self.mmap_buffer(map_len)?;
+        Ok(Sampler::new(self, mmap))
+    }
+
+    /// Helper function for mmaping a buffer for samples.
+    pub(crate) fn mmap_buffer(&self, map_len: usize) -> io::Result<memmap2::MmapRaw> {
         let pagesize =
             check_errno_syscall(|| unsafe { libc::sysconf(libc::_SC_PAGESIZE) })? as usize;
 
@@ -415,9 +421,7 @@ impl Counter {
                 .unwrap_or((usize::MAX >> 1) + 1)
                 .max(pagesize);
 
-        let mmap = memmap2::MmapOptions::new().len(len).map_raw(&self.file)?;
-
-        Ok(Sampler::new(self, mmap))
+        memmap2::MmapOptions::new().len(len).map_raw(&self.file)
     }
 
     /// Helper function for doing ioctls on a counter.
@@ -755,13 +759,13 @@ impl IntoRawFd for Counter {
     }
 }
 
-impl AsRef<Counter> for &'_ Counter {
+impl AsRef<Counter> for Counter {
     fn as_ref(&self) -> &Counter {
         self
     }
 }
 
-impl AsMut<Counter> for &'_ mut Counter {
+impl AsMut<Counter> for Counter {
     fn as_mut(&mut self) -> &mut Counter {
         self
     }
@@ -775,6 +779,8 @@ impl fmt::Debug for Counter {
             .finish_non_exhaustive()
     }
 }
+
+impl CounterLike for Counter {}
 
 /// The data retrieved by reading from a [`Counter`].
 #[derive(Clone, Debug)]
@@ -847,6 +853,13 @@ pub struct CountAndTime {
     /// shared the underlying hardware with others, and you should prorate its
     /// value accordingly.
     pub time_running: u64,
+}
+
+/// A trait for types that behave like `Counter`s, such as `Counter` and
+/// `Group`.
+pub trait CounterLike:
+    AsRef<Counter> + AsMut<Counter> + Into<Counter> + AsRawFd + IntoRawFd
+{
 }
 
 /// Produce an `io::Result` from an errno-style system call.

@@ -11,18 +11,19 @@ use crate::sys::bindings::{
     __BindgenBitfieldUnit, perf_event_header, perf_event_mmap_page,
     perf_event_mmap_page__bindgen_ty_1__bindgen_ty_1 as MmapPageFlags,
 };
-use crate::{check_errno_syscall, data, Counter};
+use crate::{check_errno_syscall, data, Counter, CounterLike, Group};
 
 used_in_docs!(Hardware);
+used_in_docs!(Group);
 
 /// A sampled perf event.
 ///
-/// A sampler for a sampler perf event consists of two things: a [`Counter`],
-/// and a memory-mapped ring buffer into which the kernel periodically writes
-/// events. The specific event is configured on construction and can vary from
-/// changes to the memory mapping associated with a process, to sampling call
-/// stacks, to getting the output from a bpf program running in the kernel, and
-/// more.
+/// A sampler for a sampler perf event consists of two things: a [`Counter`] or
+/// a [`Group`], and a memory-mapped ring buffer into which the kernel
+/// periodically writes events. The specific event is configured on construction
+/// and can vary from changes to the memory mapping associated with a process,
+/// to sampling call stacks, to getting the output from a bpf program running in
+/// the kernel, and more.
 ///
 /// This sampler type provides direct access to the bytes written by the kernel
 /// without doing any parsing of the emitted records. To actually read the
@@ -31,8 +32,8 @@ used_in_docs!(Hardware);
 /// are represented in memory.
 ///
 /// [0]: https://www.mankier.com/2/perf_event_open
-pub struct Sampler {
-    counter: Counter,
+pub struct Sampler<C: CounterLike> {
+    counter: C,
     mmap: memmap2::MmapRaw,
 }
 
@@ -42,8 +43,8 @@ pub struct Sampler {
 /// the [`Sampler`] that it references. To avoid this, you can use
 /// [`std::mem::forget`] so the next call to [`Sampler::next_record`] will
 /// return the same record again.
-pub struct Record<'a> {
-    sampler: &'a Sampler,
+pub struct Record<'a, C: CounterLike> {
+    sampler: &'a Sampler<C>,
     header: perf_event_header,
     data: ByteBuffer<'a>,
 }
@@ -56,28 +57,33 @@ enum ByteBuffer<'a> {
     Split([&'a [u8]; 2]),
 }
 
-impl Sampler {
-    pub(crate) fn new(counter: Counter, mmap: memmap2::MmapRaw) -> Self {
+impl<C: CounterLike> Sampler<C> {
+    pub(crate) fn new(counter: C, mmap: memmap2::MmapRaw) -> Self {
         assert!(!mmap.as_ptr().is_null());
 
         Self { counter, mmap }
     }
 
-    /// Convert this sampler back into a counter.
+    /// Convert this sampler back into a counter or a group.
     ///
     /// This will close the ringbuffer associated with the sampler.
-    pub fn into_counter(self) -> Counter {
+    pub fn into_underlying(self) -> C {
         self.counter
     }
 
-    /// Access the underlying counter for this sampler.
-    pub fn as_counter(&self) -> &Counter {
+    /// Access the underlying counter or group for this sampler.
+    pub fn as_underlying(&self) -> &C {
         &self.counter
     }
 
-    /// Mutably access the underlying counter for this sampler.
-    pub fn as_counter_mut(&mut self) -> &mut Counter {
+    /// Mutably access the underlying counter or group for this sampler.
+    pub fn as_underlying_mut(&mut self) -> &mut C {
         &mut self.counter
+    }
+
+    /// Convert this sampler back into a counter.
+    pub fn into_counter(self) -> Counter {
+        self.counter.into()
     }
 
     /// Read the next record from the ring buffer.
@@ -91,7 +97,7 @@ impl Sampler {
     ///
     /// [`next_blocking`]: Self::next_blocking
     /// [man]: https://www.mankier.com/2/perf_event_open
-    pub fn next_record(&mut self) -> Option<Record<'_>> {
+    pub fn next_record(&mut self) -> Option<Record<'_, C>> {
         use std::{mem, ptr, slice};
 
         let page = self.page();
@@ -163,7 +169,7 @@ impl Sampler {
     /// `libc::poll`. There are only two cases where this can happen:
     /// - the current process has run out of file descriptors, or,
     /// - the kernel couldn't allocate memory for internal poll datastructures.
-    pub fn next_blocking(&mut self, timeout: Option<Duration>) -> Option<Record<'_>> {
+    pub fn next_blocking(&mut self, timeout: Option<Duration>) -> Option<Record<'_, C>> {
         let deadline = timeout.map(|timeout| Instant::now() + timeout);
 
         loop {
@@ -182,7 +188,7 @@ impl Sampler {
                 // borrow checker by removing the line below, uncommenting the
                 // line above, and checking it via
                 //     cargo +nightly rustc -- -Zpolonius
-                return Some(unsafe { std::mem::transmute::<Record, Record>(record) });
+                return Some(unsafe { std::mem::transmute::<Record<_>, Record<_>>(record) });
             }
 
             let timeout = match deadline {
@@ -302,39 +308,39 @@ impl Sampler {
     }
 }
 
-impl Deref for Sampler {
-    type Target = Counter;
+impl<C: CounterLike> Deref for Sampler<C> {
+    type Target = C;
 
     fn deref(&self) -> &Self::Target {
         &self.counter
     }
 }
 
-impl DerefMut for Sampler {
+impl<C: CounterLike> DerefMut for Sampler<C> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.counter
     }
 }
 
-impl AsRef<Counter> for Sampler {
-    fn as_ref(&self) -> &Counter {
+impl<C: CounterLike> AsRef<C> for Sampler<C> {
+    fn as_ref(&self) -> &C {
         &self.counter
     }
 }
 
-impl AsMut<Counter> for Sampler {
-    fn as_mut(&mut self) -> &mut Counter {
+impl<C: CounterLike> AsMut<C> for Sampler<C> {
+    fn as_mut(&mut self) -> &mut C {
         &mut self.counter
     }
 }
 
-impl AsRawFd for Sampler {
+impl<C: CounterLike> AsRawFd for Sampler<C> {
     fn as_raw_fd(&self) -> RawFd {
         self.counter.as_raw_fd()
     }
 }
 
-impl IntoRawFd for Sampler {
+impl<C: CounterLike> IntoRawFd for Sampler<C> {
     fn into_raw_fd(self) -> RawFd {
         self.counter.into_raw_fd()
     }
@@ -542,7 +548,7 @@ impl UserReadData {
     }
 }
 
-impl<'s> Record<'s> {
+impl<'s, C: CounterLike> Record<'s, C> {
     /// Access the `type` field of the kernel record header.
     ///
     /// This indicates the type of the record emitted by the kernel.
@@ -601,7 +607,10 @@ impl<'s> Record<'s> {
 
     /// Parse the data in this record to a [`data::Record`] enum.
     pub fn parse_record(&self) -> ParseResult<data::Record<'_>> {
-        let mut parser = Parser::new(self.data, self.sampler.config().clone());
+        let mut parser = Parser::new(
+            self.data,
+            self.sampler.as_underlying().as_ref().config().clone(),
+        );
         data::Record::parse_with_header(&mut parser, self.header)
     }
 
@@ -616,7 +625,7 @@ impl<'s> Record<'s> {
     pub fn parse_sample_id(&self) -> ParseResult<data::SampleId> {
         use perf_event_open_sys::bindings;
 
-        let config = self.sampler.config();
+        let config = self.sampler.as_underlying().as_ref().config();
         let mut parser = Parser::new(self.data, config.clone());
 
         let (mut parser, metadata) = parser.parse_metadata_with_header(self.header)?;
@@ -632,7 +641,7 @@ impl<'s> Record<'s> {
     }
 }
 
-impl<'s> Drop for Record<'s> {
+impl<'s, C: CounterLike> Drop for Record<'s, C> {
     fn drop(&mut self) {
         use std::ptr;
 
@@ -662,8 +671,8 @@ impl<'s> Drop for Record<'s> {
 // Record contains a pointer which prevents it from implementing Send or Sync
 // by default. It is, however, valid to send it across threads and it has no
 // interior mutability so we implement Send and Sync here manually.
-unsafe impl<'s> Sync for Record<'s> {}
-unsafe impl<'s> Send for Record<'s> {}
+unsafe impl<'s, C: CounterLike> Sync for Record<'s, C> {}
+unsafe impl<'s, C: CounterLike> Send for Record<'s, C> {}
 
 impl<'a> ByteBuffer<'a> {
     /// Parse an instance of `perf_event_header` out of the start of this
