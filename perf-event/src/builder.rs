@@ -444,16 +444,8 @@ impl<'a> Builder<'a> {
     ///
     /// Note that this method is _not_ additive, unlike [`sample`].
     ///
-    /// The implementation of this library will silently mask out certain flags
-    /// if they would be invalid. For example, we will not allow you to set
-    /// [`ReadFormat::GROUP`] when building a single counter.
-    ///
     /// [`sample`]: Builder::sample
-    pub fn read_format(&mut self, mut read_format: ReadFormat) -> &mut Self {
-        if read_format.contains(ReadFormat::GROUP) {
-            read_format |= ReadFormat::ID;
-        }
-
+    pub fn read_format(&mut self, read_format: ReadFormat) -> &mut Self {
         self.attrs.read_format = read_format.bits();
         self
     }
